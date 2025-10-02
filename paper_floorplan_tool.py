@@ -103,8 +103,11 @@ class FloorPlanTool(QMainWindow):
         # 初始化矩形和标签
         self.rectangles = []
         self.labels = []
-        areas = [10, 15, 20]
-        self.names = ['A', 'B', 'C']
+        areas = [10, 15, 20, 18]  # 添加模块D，面积18
+        self.names = ['A', 'B', 'C', 'D']
+
+        # 创建A-B连线
+        self.connection_line = None
 
         # 创建主矩形
         main_rect = plt.Rectangle((0.2, 0.2), 15, 10,
@@ -126,6 +129,18 @@ class FloorPlanTool(QMainWindow):
                                ha='center', va='center')
             self.rectangles.append(rect)
             self.labels.append(label)
+
+        # 创建A-B连线
+        x1, y1 = self.rectangles[0].get_xy()
+        w1, h1 = self.rectangles[0].get_width(), self.rectangles[0].get_height()
+        x2, y2 = self.rectangles[1].get_xy()
+        w2, h2 = self.rectangles[1].get_width(), self.rectangles[1].get_height()
+        
+        self.connection_line, = self.ax.plot(
+            [x1 + w1/2, x2 + w2/2],
+            [y1 + h1/2, y2 + h2/2],
+            color='gray', linewidth=1, alpha=0.7
+        )
 
         # 设置交互事件
         self.selected_rect = None
@@ -375,6 +390,19 @@ class FloorPlanTool(QMainWindow):
         label.set_text(f"{self.names[self.selected_rect]}\n{area:.1f}\n{width}x{height}")
         label.set_position((rect.get_x() + rect.get_width() / 2,
                           rect.get_y() + rect.get_height() / 2))
+        
+        # 更新A-B连线
+        if hasattr(self, 'connection_line') and self.connection_line:
+            x1, y1 = self.rectangles[0].get_xy()
+            w1, h1 = self.rectangles[0].get_width(), self.rectangles[0].get_height()
+            x2, y2 = self.rectangles[1].get_xy()
+            w2, h2 = self.rectangles[1].get_width(), self.rectangles[1].get_height()
+            
+            self.connection_line.set_data(
+                [x1 + w1/2, x2 + w2/2],
+                [y1 + h1/2, y2 + h2/2]
+            )
+        
         self.canvas.draw()
 
     def on_release(self, event):
