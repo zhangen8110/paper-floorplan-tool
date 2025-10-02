@@ -1,0 +1,472 @@
+import sys
+import pandas as pd
+import numpy as np
+from PyQt6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QVBoxLayout,
+    QWidget,
+    QFileDialog,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QHBoxLayout,
+    QLabel)
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QCursor
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
+from matplotlib import rcParams
+
+# 设置中文字体
+rcParams['font.sans-serif'] = ['SimHei']
+rcParams['axes.unicode_minus'] = False
+
+
+class FloorPlanTool(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("SOC Floorplan Tool")
+        self.setGeometry(100, 100, 1000, 800)
+        
+        # 初始化所有实例变量
+        self.resize_text = None
+        self.is_selected = False
+        self.main_widget: QWidget = None
+        self.layout: QVBoxLayout = None
+        self.data = None
+        self.import_btn: QPushButton = None
+        self.export_btn: QPushButton = None
+        self.table: QTableWidget = None
+        self.figure: Figure = None
+        self.canvas: FigureCanvas = None
+        self.ax = None
+        self.rectangles = []
+        self.labels = []
+        self.names = []
+        self.selected_rect = None
+        self.adjust_mode = None
+        self.highlight_rect = None
+        self.is_dragging = False
+        self.drag_start = None
+        self.original_size = None
+        self.original_area = None
+        self.original_pos = None
+        self.adjustable = False
+
+        # 主控件和布局
+        self.main_widget = QWidget(self)
+        self.setCentralWidget(self.main_widget)
+        self.layout = QVBoxLayout()
+        self.main_widget.setLayout(self.layout)
+
+        # 初始化UI
+        self.setup_ui()
+
+    def setup_ui(self):
+        # 控制按钮区域
+        control_layout = QHBoxLayout()
+
+        self.import_btn = QPushButton("导入数据")
+        self.import_btn.clicked.connect(self.import_data)
+        control_layout.addWidget(self.import_btn)
+
+        self.export_btn = QPushButton("导出图表")
+        self.export_btn.clicked.connect(self.export_plot)
+        control_layout.addWidget(self.export_btn)
+
+        # 表格设置
+        self.table = QTableWidget()
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["模块名称", "面积(mm²)", "类型"])
+        self.table.horizontalHeader().setStretchLastSection(True)
+
+        # 绘图区域初始化
+        self.figure = Figure(figsize=(10, 8), dpi=100)
+        self.canvas = FigureCanvas(self.figure)
+        self.init_plot()
+
+        # 主布局
+        self.layout.addLayout(control_layout)
+        self.layout.addWidget(self.table)
+        self.layout.addWidget(self.canvas)
+
+        # 添加示例数据
+        self.show_sample_data()
+
+    def init_plot(self):
+        """初始化绘图区域"""
+        self.figure.clear()
+        self.ax = self.figure.add_subplot(111)
+
+        # 初始化矩形和标签
+        self.rectangles = []
+        self.labels = []
+        areas = [10, 15, 20]
+        self.names = ['A', 'B', 'C']
+
+        # 创建主矩形
+        main_rect = plt.Rectangle((0.2, 0.2), 15, 10,
+                                facecolor='lightgray', edgecolor='black')
+        self.ax.add_patch(main_rect)
+
+        # 创建子矩形
+        for i, (area, name) in enumerate(zip(areas, self.names)):
+            height = min(5, np.sqrt(area) * 0.8)
+            width = area / height
+            rect = plt.Rectangle((0.3 + i * 5, 0.3 + i * 3), width, height,
+                               facecolor='skyblue', edgecolor='black')
+            self.ax.add_patch(rect)
+            width = round(rect.get_width(), 1)
+            height = round(rect.get_height(), 1)
+            label_text = f"{name}\n{area:.1f}\n{width}x{height}"
+            label = self.ax.text(0.3 + i * 5 + width / 2, 0.3 + i * 3 + height / 2,
+                               label_text,
+                               ha='center', va='center')
+            self.rectangles.append(rect)
+            self.labels.append(label)
+
+        # 设置交互事件
+        self.selected_rect = None
+        self.adjust_mode = None
+        self.highlight_rect = None
+
+        # 绑定Matplotlib事件
+        self.canvas.mpl_connect('button_press_event', self.on_click)
+        self.canvas.mpl_connect('motion_notify_event', self.on_motion)
+        self.canvas.mpl_connect('button_release_event', self.on_release)
+        self.canvas.mpl_connect('axes_enter_event', self.on_enter)
+        self.canvas.mpl_connect('axes_leave_event', self.on_leave)
+
+        self.ax.set_xlim(0, 20)
+        self.ax.set_ylim(0, 15)
+        self.ax.set_aspect('equal')
+        self.canvas.draw()
+
+    def on_enter(self, event):
+        """设置鼠标形状"""
+        if event.inaxes != self.ax:
+            return
+
+        for rect in self.rectangles:
+            contains, _ = rect.contains(event)
+            if contains:
+                self.canvas.setCursor(Qt.CursorShape.SizeAllCursor)
+                break
+
+    def on_leave(self, event):
+        """重置鼠标形状"""
+        self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def on_click(self, event):
+        """处理鼠标点击选择矩形"""
+        if event.inaxes != self.ax:
+            if hasattr(self, 'is_selected') and self.is_selected:
+                if hasattr(self, 'highlight_rect') and self.highlight_rect:
+                    self.highlight_rect.remove()
+                    self.highlight_rect = None
+                self.is_selected = False
+                self.adjust_mode = None
+                self.is_dragging = False
+                self.canvas.draw()
+            return
+
+        # 重置状态
+        self.is_dragging = False
+        self.adjust_mode = None
+
+        for i, rect in enumerate(self.rectangles):
+            contains, _ = rect.contains(event)
+            if contains:
+                self.selected_rect = i
+                self.drag_start = (event.xdata, event.ydata)
+                
+                # 计算到各边的距离
+                x, y = rect.get_xy()
+                width, height = rect.get_width(), rect.get_height()
+                x_pos, y_pos = event.xdata, event.ydata
+                border_threshold = max(width, height) * 0.05
+                
+                left_dist = abs(x_pos - x)
+                right_dist = abs(x_pos - (x + width))
+                top_dist = abs(y_pos - y)
+                bottom_dist = abs(y_pos - (y + height))
+                min_dist = min(left_dist, right_dist, top_dist, bottom_dist)
+                near_border = min_dist < border_threshold
+
+                # 边框调整状态判断
+                if near_border and event.button == 1:
+                    self.is_selected = True
+                    if min_dist == left_dist:
+                        self.adjust_mode = 'left'
+                    elif min_dist == right_dist:
+                        self.adjust_mode = 'right'
+                    elif min_dist == top_dist:
+                        self.adjust_mode = 'top'
+                    else:
+                        self.adjust_mode = 'bottom'
+                    self.is_dragging = False
+                # 位置移动状态判断
+                elif event.button == 1:
+                    self.is_dragging = True
+                    self.is_selected = True  # 移动时也选中模块
+                    self.adjust_mode = None
+
+                # 添加高亮效果
+                if self.highlight_rect:
+                    self.highlight_rect.remove()
+                self.highlight_rect = plt.Rectangle(
+                    (x-0.15, y-0.15), width+0.3, height+0.3,
+                    linewidth=2, edgecolor='#FF8C00', facecolor='none',
+                    linestyle='-', alpha=0.8
+                )
+                self.ax.add_patch(self.highlight_rect)
+
+                self.original_size = (width, height)
+                self.original_area = width * height
+                self.original_pos = (x, y)
+                self.canvas.draw()
+                break
+
+    def on_motion(self, event):
+        """处理鼠标移动调整矩形"""
+        if event.inaxes != self.ax:
+            if self.resize_text:
+                self.resize_text.remove()
+                self.resize_text = None
+                self.canvas.draw()
+            return
+
+        near_border = False
+        for i, rect in enumerate(self.rectangles):
+            contains, _ = rect.contains(event)
+            if contains:
+                x, y = event.xdata, event.ydata
+                rect_x, rect_y = rect.get_xy()
+                width, height = rect.get_width(), rect.get_height()
+
+                left_dist = abs(x - rect_x)
+                right_dist = abs(x - (rect_x + width))
+                top_dist = abs(y - rect_y)
+                bottom_dist = abs(y - (rect_y + height))
+
+                border_threshold = max(width, height) * 0.05
+                near_left = left_dist < border_threshold
+                near_right = right_dist < border_threshold
+                near_top = top_dist < border_threshold
+                near_bottom = bottom_dist < border_threshold
+                near_border = near_left or near_right or near_top or near_bottom
+
+                if near_border:
+                    mouse_pressed = event.button == 1
+
+                    if self.resize_text:
+                        self.resize_text.remove()
+
+                    if self.is_selected and near_border and mouse_pressed and self.selected_rect is not None:
+                        text = "resize_adjustable"
+                        color = "blue"
+                        self.adjustable = True
+                    elif self.is_selected and near_border:
+                        text = "resize"
+                        color = "red"
+                        self.adjustable = False
+                    else:
+                        text = "adjustable"
+                        color = "green"
+                        self.adjustable = False
+
+                    self.resize_text = self.ax.text(
+                        x, y, text,
+                        ha='center', va='center',
+                        color=color, fontsize=12,
+                        weight='bold',
+                        bbox=dict(facecolor='white', alpha=0.8, edgecolor='none')
+                    )
+                    self.canvas.draw()
+                    break
+                elif self.resize_text:
+                    self.resize_text.remove()
+                    self.resize_text = None
+                    self.canvas.draw()
+
+        if self.selected_rect is None:
+            return
+
+        rect = self.rectangles[self.selected_rect]
+        x, y = rect.get_xy()
+        width, height = rect.get_width(), rect.get_height()
+        area = width * height
+
+        # 调整size模式
+        if (hasattr(self, 'adjust_mode') and self.adjust_mode and 
+            self.is_selected and near_border and 
+            event.button == 1):
+            dx = event.xdata - self.drag_start[0]
+            dy = event.ydata - self.drag_start[1]
+
+            orig_width, orig_height = self.original_size
+            orig_x, orig_y = self.original_pos
+
+            if self.adjust_mode == 'left':
+                new_width = max(0.5, orig_width - dx)
+                new_height = self.original_area / new_width
+                rect.set_width(new_width)
+                rect.set_height(new_height)
+                rect.set_xy((orig_x + dx, orig_y))
+                if self.highlight_rect:
+                    self.highlight_rect.set_xy((orig_x + dx - 0.15, orig_y - 0.15))
+                    self.highlight_rect.set_width(new_width + 0.3)
+                    self.highlight_rect.set_height(new_height + 0.3)
+            elif self.adjust_mode == 'right':
+                new_width = max(0.5, orig_width + dx)
+                new_height = self.original_area / new_width
+                rect.set_width(new_width)
+                rect.set_height(new_height)
+                rect.set_xy((orig_x, orig_y))
+                if self.highlight_rect:
+                    self.highlight_rect.set_width(new_width + 0.3)
+                    self.highlight_rect.set_height(new_height + 0.3)
+            elif self.adjust_mode == 'top':
+                new_height = max(0.5, orig_height - dy)
+                new_width = self.original_area / new_height
+                rect.set_height(new_height)
+                rect.set_width(new_width)
+                rect.set_xy((orig_x, orig_y + dy))
+                if self.highlight_rect:
+                    self.highlight_rect.set_xy((orig_x - 0.15, orig_y + dy - 0.15))
+                    self.highlight_rect.set_width(new_width + 0.3)
+                    self.highlight_rect.set_height(new_height + 0.3)
+            elif self.adjust_mode == 'bottom':
+                new_height = max(0.5, orig_height + dy)
+                new_width = self.original_area / new_height
+                rect.set_height(new_height)
+                rect.set_width(new_width)
+                rect.set_xy((orig_x, orig_y))
+                if self.highlight_rect:
+                    self.highlight_rect.set_width(new_width + 0.3)
+                    self.highlight_rect.set_height(new_height + 0.3)
+
+        # 移动模式
+        elif (self.is_dragging and self.is_selected and 
+              not (hasattr(self, 'adjust_mode') and self.adjust_mode)):
+            mouse_x = event.xdata
+            mouse_y = event.ydata
+            center_x = x + width / 2
+            center_y = y + height / 2
+
+            offset_x = (mouse_x - center_x) * 0.5
+            offset_y = (mouse_y - center_y) * 0.5
+
+            new_x = max(0.2, min(0.2 + 15 - width, x + offset_x))
+            new_y = max(0.2, min(0.2 + 10 - height, y + offset_y))
+            rect.set_xy((new_x, new_y))
+            
+            if self.highlight_rect:
+                self.highlight_rect.set_xy((new_x-0.15, new_y-0.15))
+
+        label = self.labels[self.selected_rect]
+        width = round(rect.get_width(), 1)
+        height = round(rect.get_height(), 1)
+        area = width * height
+        label.set_text(f"{self.names[self.selected_rect]}\n{area:.1f}\n{width}x{height}")
+        label.set_position((rect.get_x() + rect.get_width() / 2,
+                          rect.get_y() + rect.get_height() / 2))
+        self.canvas.draw()
+
+    def on_release(self, event):
+        """处理鼠标释放"""
+        self.is_dragging = False
+        if self.selected_rect is not None:
+            rect = self.rectangles[self.selected_rect]
+            area = rect.get_width() * rect.get_height()
+
+            if hasattr(self, 'adjust_mode') and self.adjust_mode:
+                if self.adjust_mode == 'height':
+                    new_height = rect.get_height()
+                    new_width = area / new_height
+                    rect.set_width(new_width)
+                elif self.adjust_mode == 'width':
+                    new_width = rect.get_width()
+                    new_height = area / new_width
+                    rect.set_height(new_height)
+
+            label = self.labels[self.selected_rect]
+            width = round(rect.get_width(), 1)
+            height = round(rect.get_height(), 1)
+            area = width * height
+            label.set_text(f"{self.names[self.selected_rect]}\n{area:.1f}\n{width}x{height}")
+            label.set_position((rect.get_x() + rect.get_width() / 2,
+                              rect.get_y() + rect.get_height() / 2))
+
+        self.adjust_mode = None
+        if hasattr(self, 'original_size'):
+            del self.original_size
+            del self.original_pos
+            del self.drag_start
+        self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+        self.canvas.draw()
+
+    def show_sample_data(self):
+        """显示示例数据"""
+        self.table.setRowCount(3)
+        sample_data = [
+            ["CPU核心", "25.0", "Logic"],
+            ["内存控制器", "12.5", "Memory"],
+            ["PCIe接口", "8.3", "IO"]
+        ]
+        for i, row in enumerate(sample_data):
+            for j, item in enumerate(row):
+                self.table.setItem(i, j, QTableWidgetItem(item))
+
+    def import_data(self):
+        try:
+            file_paths, _ = QFileDialog.getOpenFileNames(
+                self, "选择数据文件", "", "CSV Files (*.csv)"
+            )
+            if file_paths:
+                print(f"已选择文件: {file_paths}")
+                self.update_table(file_paths)
+                self.update_plot()
+        except Exception as e:
+            print(f"导入错误: {str(e)}")
+            import traceback
+            traceback.print_exc()
+
+    def update_table(self, file_paths):
+        """更新表格数据"""
+        pass
+
+    def update_plot(self):
+        """更新绘图区域"""
+        self.figure.clear()
+        ax = self.figure.add_subplot(111)
+        ax.text(0.5, 0.5, "数据加载成功\n正在生成布局...",
+                ha='center', va='center', fontsize=12)
+        ax.set_axis_off()
+        self.canvas.draw()
+
+    def export_plot(self):
+        """导出图表"""
+        options = QFileDialog.Option()
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "保存图表", "", "PNG Image (*.png)", options=options
+        )
+        if file_path:
+            self.figure.savefig(file_path)
+            print(f"图表已保存到: {file_path}")
+
+
+if __name__ == "__main__":
+    try:
+        print("正在启动应用程序...")
+        app = QApplication(sys.argv)
+        window = FloorPlanTool()
+        window.show()
+        print("应用程序已启动")
+        sys.exit(app.exec())
+    except Exception as e:
+        print(f"启动失败: {str(e)}")
+        import traceback
+        traceback.print_exc()
