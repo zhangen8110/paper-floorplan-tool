@@ -76,11 +76,10 @@ class FloorPlanTool(QMainWindow):
         self.export_btn.clicked.connect(self.export_plot)
         control_layout.addWidget(self.export_btn)
 
-        # 表格设置
-        self.table = QTableWidget()
-        self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels(["模块名称", "面积(mm²)", "类型"])
-        self.table.horizontalHeader().setStretchLastSection(True)
+        # 添加走线按钮
+        self.route_btn = QPushButton("走线")
+        self.route_btn.clicked.connect(self.route_connection)
+        control_layout.addWidget(self.route_btn)
 
         # 绘图区域初始化
         self.figure = Figure(figsize=(10, 8), dpi=100)
@@ -89,7 +88,6 @@ class FloorPlanTool(QMainWindow):
 
         # 主布局
         self.layout.addLayout(control_layout)
-        self.layout.addWidget(self.table)
         self.layout.addWidget(self.canvas)
 
         # 添加示例数据
@@ -478,6 +476,40 @@ class FloorPlanTool(QMainWindow):
         ax.text(0.5, 0.5, "数据加载成功\n正在生成布局...",
                 ha='center', va='center', fontsize=12)
         ax.set_axis_off()
+        self.canvas.draw()
+
+    def route_connection(self):
+        """自动布线功能"""
+        if not hasattr(self, 'connection_line') or not self.connection_line:
+            return
+
+        # 获取模块A和B的位置信息
+        rect_a = self.rectangles[0]
+        rect_b = self.rectangles[1]
+        x1, y1 = rect_a.get_xy()
+        w1, h1 = rect_a.get_width(), rect_a.get_height()
+        x2, y2 = rect_b.get_xy()
+        w2, h2 = rect_b.get_width(), rect_b.get_height()
+
+        # 计算连接点（模块边框上的点）
+        start_point = (x1 + w1/2, y1 + h1)  # A模块顶部中点
+        end_point = (x2 + w2/2, y2)          # B模块底部中点
+
+        # 简单布线算法（曼哈顿布线）
+        mid_y = (start_point[1] + end_point[1]) / 2
+        mid_x = (start_point[0] + end_point[0]) / 2
+
+        # 创建新的黑色布线
+        self.routed_line, = self.ax.plot(
+            [start_point[0], start_point[0], mid_x, end_point[0], end_point[0]],
+            [start_point[1], mid_y, mid_y, mid_y, end_point[1]],
+            color='black', linewidth=1.5
+        )
+
+        # 移除原灰色线
+        self.connection_line.remove()
+        self.connection_line = None
+
         self.canvas.draw()
 
     def export_plot(self):
