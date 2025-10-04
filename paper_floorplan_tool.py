@@ -468,11 +468,27 @@ class FloorPlanTool(QMainWindow):
         x2, y2 = rect_b.get_xy()
         w2, h2 = rect_b.get_width(), rect_b.get_height()
 
-        # 计算起点和终点格子坐标（模块边界上的格子）
-        start_col = int(x1 + w1/2)
-        start_row = int(y1 + h1)
-        end_col = int(x2 + w2/2)
-        end_row = int(y2)
+        # 寻找模块A边界上状态不为2的格子作为起点
+        start_points = []
+        for i in range(int(y1), int(y1 + h1) + 1):
+            for j in range(int(x1), int(x1 + w1) + 1):
+                if (i == int(y1) or i == int(y1 + h1) or 
+                    j == int(x1) or j == int(x1 + w1)):
+                    if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                        start_points.append((i, j))
+        
+        # 寻找模块B边界上状态不为2的格子作为终点
+        end_points = []
+        for i in range(int(y2), int(y2 + h2) + 1):
+            for j in range(int(x2), int(x2 + w2) + 1):
+                if (i == int(y2) or i == int(y2 + h2) or 
+                    j == int(x2) or j == int(x2 + w2)):
+                    if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                        end_points.append((i, j))
+
+        # 如果没有找到合适的点，使用默认位置
+        start_row, start_col = start_points[0] if start_points else (int(y1 + h1), int(x1 + w1/2))
+        end_row, end_col = end_points[0] if end_points else (int(y2), int(x2 + w2/2))
 
         # 移除旧路径和旧格子
         if hasattr(self, 'path_patches'):
