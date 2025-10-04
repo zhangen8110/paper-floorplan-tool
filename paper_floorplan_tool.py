@@ -539,6 +539,9 @@ class FloorPlanTool(QMainWindow):
                 is_top_boundary = (x1 == 0 or x2 == 20 or y1 == 0 or y2 == 15)
                 
                 # 检查格子与所有矩形的重叠情况
+                total_overlap_area = 0
+                grid_area = 1  # 格子大小1x1
+                
                 for rect in self.rectangles:
                     rx, ry = rect.get_xy()
                     rw, rh = rect.get_width(), rect.get_height()
@@ -550,15 +553,18 @@ class FloorPlanTool(QMainWindow):
                     overlap_y2 = min(y2, ry + rh)
                     
                     if overlap_x1 < overlap_x2 and overlap_y1 < overlap_y2:
-                        # 有重叠
-                        overlap_area = (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
-                        grid_area = 1  # 格子大小1x1
-                        
-                        if overlap_area >= grid_area * 0.95 or is_top_boundary:  # 完全覆盖或边界格子
-                            self.grid_status[i][j] = 2
-                            break
-                        else:  # 部分覆盖
-                            self.grid_status[i][j] = 1
+                        # 累加所有模块的重叠面积
+                        total_overlap_area += (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
+                
+                # 判断格子状态
+                if is_top_boundary:  # 边界格子总是状态2
+                    self.grid_status[i][j] = 2
+                elif total_overlap_area >= grid_area * 0.95:  # 多个模块完全覆盖
+                    self.grid_status[i][j] = 2
+                elif total_overlap_area > 0:  # 多个模块部分覆盖
+                    self.grid_status[i][j] = 1
+                else:  # 无覆盖
+                    self.grid_status[i][j] = 0
 
         # 打印起点和终点信息
         print(f"起点坐标: ({start_row}, {start_col}), 状态: {self.grid_status[start_row][start_col]}")
