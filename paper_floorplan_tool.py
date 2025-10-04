@@ -8,8 +8,6 @@ from PyQt6.QtWidgets import (
     QWidget,
     QFileDialog,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QHBoxLayout,
     QLabel)
 from PyQt6.QtCore import Qt
@@ -38,7 +36,6 @@ class FloorPlanTool(QMainWindow):
         self.data = None
         self.import_btn: QPushButton = None
         self.export_btn: QPushButton = None
-        self.table: QTableWidget = None
         self.figure: Figure = None
         self.canvas: FigureCanvas = None
         self.ax = None
@@ -89,9 +86,6 @@ class FloorPlanTool(QMainWindow):
         # 主布局
         self.layout.addLayout(control_layout)
         self.layout.addWidget(self.canvas)
-
-        # 添加示例数据
-        self.show_sample_data()
 
     def init_plot(self):
         """初始化绘图区域"""
@@ -439,18 +433,6 @@ class FloorPlanTool(QMainWindow):
         self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
         self.canvas.draw()
 
-    def show_sample_data(self):
-        """显示示例数据"""
-        self.table.setRowCount(3)
-        sample_data = [
-            ["CPU核心", "25.0", "Logic"],
-            ["内存控制器", "12.5", "Memory"],
-            ["PCIe接口", "8.3", "IO"]
-        ]
-        for i, row in enumerate(sample_data):
-            for j, item in enumerate(row):
-                self.table.setItem(i, j, QTableWidgetItem(item))
-
     def import_data(self):
         try:
             file_paths, _ = QFileDialog.getOpenFileNames(
@@ -458,16 +440,11 @@ class FloorPlanTool(QMainWindow):
             )
             if file_paths:
                 print(f"已选择文件: {file_paths}")
-                self.update_table(file_paths)
                 self.update_plot()
         except Exception as e:
             print(f"导入错误: {str(e)}")
             import traceback
             traceback.print_exc()
-
-    def update_table(self, file_paths):
-        """更新表格数据"""
-        pass
 
     def update_plot(self):
         """更新绘图区域"""
@@ -479,7 +456,7 @@ class FloorPlanTool(QMainWindow):
         self.canvas.draw()
 
     def route_connection(self):
-        """自动布线功能"""
+        """优化后的自动布线功能"""
         if not hasattr(self, 'connection_line') or not self.connection_line:
             return
 
@@ -491,26 +468,218 @@ class FloorPlanTool(QMainWindow):
         x2, y2 = rect_b.get_xy()
         w2, h2 = rect_b.get_width(), rect_b.get_height()
 
-        # 计算连接点（模块边框上的点）
-        start_point = (x1 + w1/2, y1 + h1)  # A模块顶部中点
-        end_point = (x2 + w2/2, y2)          # B模块底部中点
+        # 计算起点和终点格子坐标（模块边界上的格子）
+        start_col = int(x1 + w1/2)
+        start_row = int(y1 + h1)
+        end_col = int(x2 + w2/2)
+        end_row = int(y2)
 
-        # 简单布线算法（曼哈顿布线）
-        mid_y = (start_point[1] + end_point[1]) / 2
-        mid_x = (start_point[0] + end_point[0]) / 2
+        # 移除旧路径和旧格子
+        if hasattr(self, 'path_patches'):
+            for patch in self.path_patches:
+                patch.remove()
+        if hasattr(self, 'grid_lines'):
+            for line in self.grid_lines:
+                line.remove()
+        if hasattr(self, 'grid_texts'):
+            for text in self.grid_texts:
+                text.remove()
 
-        # 创建新的黑色布线
-        self.routed_line, = self.ax.plot(
-            [start_point[0], start_point[0], mid_x, end_point[0], end_point[0]],
-            [start_point[1], mid_y, mid_y, mid_y, end_point[1]],
-            color='black', linewidth=1.5
-        )
+        # 预计算格子状态 (不实际绘制)
+        self.grid_status = [[0]*20 for _ in range(15)]
+        for i in range(15):  # 行
+            for j in range(20):  # 列
+                x1, y1 = j, i
+                x2, y2 = j+1, i+1
+                
+                # 检查格子与所有矩形的重叠情况
+                for rect in self.rectangles:
+                    rx, ry = rect.get_xy()
+                    rw, rh = rect.get_width(), rect.get_height()
+                    
+                    # 计算重叠区域
+                    overlap_x1 = max(x1, rx)
+                    overlap_x2 = min(x2, rx + rw)
+                    overlap_y1 = max(y1, ry)
+                    overlap_y2 = min(y2, ry + rh)
+                    
+                    if overlap_x1 < overlap_x2 and overlap_y1 < overlap_y2:
+                        # 有重叠
+                        overlap_area = (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
+                        grid_area = 1  # 格子大小1x1
+                        
+                        if overlap_area >= grid_area * 0.95:  # 完全覆盖
+                            self.grid_status[i][j] = 2
+                            break
+                        else:  # 部分覆盖
+                            self.grid_status[i][j] = 1
+
+        # 优化后的BFS寻路算法
+        from collections import deque
+        rows, cols = 15, 20
+        visited = [[False]*cols for _ in range(rows)]
+        parent = [[None]*cols for _ in range(rows)]
+        directions = [(0,1),(1,0),(0,-1),(-1,0)]  # 上下左右
+        
+        queue = deque([(start_row, start_col)])
+        visited[start_row][start_col] = True
+        found = False
+
+        while queue and not found:
+            r, c = queue.popleft()
+            
+            for dr, dc in directions:
+                nr, nc = r + dr, c + dc
+                if (0 <= nr < rows and 0 <= nc < cols and 
+                    not visited[nr][nc] and self.grid_status[nr][nc] != 2):
+                    visited[nr][nc] = True
+                    parent[nr][nc] = (r, c)
+                    if nr == end_row and nc == end_col:
+                        found = True
+                        break
+                    queue.append((nr, nc))
+
+        # 绘制路径和格子
+        self.path_patches = []
+        if found:
+            # 回溯路径
+            path = []
+            r, c = end_row, end_col
+            while (r, c) != (start_row, start_col):
+                path.append((r, c))
+                r, c = parent[r][c]
+            path.append((start_row, start_col))
+            
+            # 绘制红色路径
+            for r, c in reversed(path):
+                rect = plt.Rectangle((c, r), 1, 1, facecolor='red', alpha=0.5)
+                self.ax.add_patch(rect)
+                self.path_patches.append(rect)
+
+        # 绘制格子线 (仅top区域)
+        self.grid_lines = []
+        for y in range(16):  # 水平线
+            line = self.ax.axhline(y=y, xmin=0, xmax=20, color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
+        for x in range(21):  # 垂直线
+            line = self.ax.axvline(x=x, ymin=0, ymax=15, color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
+
+        # 绘制状态数字 (所有格子)
+        self.grid_texts = []
+        for i in range(15):
+            for j in range(20):
+                # 检查是否是模块边界格子
+                is_module_boundary = False
+                for rect in self.rectangles:
+                    rx, ry = rect.get_xy()
+                    rw, rh = rect.get_width(), rect.get_height()
+                    if ((abs(j - rx) < 0.6 or abs(j+1 - (rx+rw)) < 0.6) and ry <= i+0.5 <= ry+rh) or \
+                       ((abs(i - ry) < 0.6 or abs(i+1 - (ry+rh)) < 0.6) and rx <= j+0.5 <= rx+rw):
+                        is_module_boundary = True
+                        break
+                
+                color = '#1E90FF' if is_module_boundary else 'gray'
+                text = self.ax.text(j+0.5, i+0.5, str(self.grid_status[i][j]),
+                                  ha='center', va='center', fontsize=8, color=color, weight='bold')
+                self.grid_texts.append(text)
 
         # 移除原灰色线
         self.connection_line.remove()
         self.connection_line = None
 
         self.canvas.draw()
+
+    def draw_grid(self):
+        """绘制格子并计算覆盖状态(仅top区域)"""
+        # 清除旧格子
+        if hasattr(self, 'grid_lines'):
+            for line in self.grid_lines:
+                line.remove()
+        if hasattr(self, 'grid_texts'):
+            for text in self.grid_texts:
+                text.remove()
+
+        # 定义top区域范围 (仅在此区域显示格子)
+        top_xmin, top_xmax = 0, 20
+        top_ymin, top_ymax = 0, 15
+        grid_size = 1  # 格子大小1x1
+
+        # 计算行列数 (确保边界完全重合)
+        cols = int(top_xmax - top_xmin)  # 20列
+        rows = int(top_ymax - top_ymin)  # 15行
+
+        # 绘制格子线 (仅top区域)
+        self.grid_lines = []
+        # 水平线 (仅top区域)
+        for y in [top_ymin + i for i in range(rows + 1)]:
+            line = self.ax.axhline(y=y, xmin=top_xmin/top_xmax, xmax=1,
+                                 color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
+        # 垂直线 (仅top区域)
+        for x in [top_xmin + i for i in range(cols + 1)]:
+            line = self.ax.axvline(x=x, ymin=top_ymin/top_ymax, ymax=1,
+                                 color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
+
+
+
+        # 计算格子状态并显示 (仅top区域)
+        self.grid_texts = []
+        for i in range(rows):  # 行
+            for j in range(cols):  # 列
+                x1 = top_xmin + j * grid_size
+                x2 = x1 + grid_size
+                y1 = top_ymin + i * grid_size
+                y2 = y1 + grid_size
+                
+                # 检查格子与所有矩形的重叠情况
+                status = 0  # 默认无覆盖
+                for rect in self.rectangles:
+                    rx, ry = rect.get_xy()
+                    rw, rh = rect.get_width(), rect.get_height()
+                    
+                    # 计算重叠区域
+                    overlap_x1 = max(x1, rx)
+                    overlap_x2 = min(x2, rx + rw)
+                    overlap_y1 = max(y1, ry)
+                    overlap_y2 = min(y2, ry + rh)
+                    
+                    if overlap_x1 < overlap_x2 and overlap_y1 < overlap_y2:
+                        # 有重叠
+                        overlap_area = (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
+                        grid_area = grid_size * grid_size
+                        
+                        if overlap_area >= grid_area * 0.95:  # 完全覆盖
+                            status = 2
+                            break
+                        else:  # 部分覆盖
+                            status = 1
+                
+                # 在格子中心显示状态
+                x_center = x1 + grid_size/2
+                y_center = y1 + grid_size/2
+                
+                # 检查是否是模块边界格子
+                is_module_boundary = False
+                for rect in self.rectangles:
+                    rx, ry = rect.get_xy()
+                    rw, rh = rect.get_width(), rect.get_height()
+                    
+                    # 更精确的边界检测
+                    if ((abs(x1 - rx) < 0.6 or abs(x2 - (rx + rw)) < 0.6) and 
+                        (ry <= y_center <= ry + rh)) or \
+                       ((abs(y1 - ry) < 0.6 or abs(y2 - (ry + rh)) < 0.6) and 
+                        (rx <= x_center <= rx + rw)):
+                        is_module_boundary = True
+                        break
+                
+                # 使用更明显的蓝色
+                color = '#1E90FF' if is_module_boundary else 'gray'
+                text = self.ax.text(x_center, y_center, str(status),
+                                  ha='center', va='center',
+                                  fontsize=8, color=color, weight='bold')
+                self.grid_texts.append(text)
 
     def export_plot(self):
         """导出图表"""
