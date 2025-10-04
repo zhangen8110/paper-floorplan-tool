@@ -460,6 +460,9 @@ class FloorPlanTool(QMainWindow):
         if not hasattr(self, 'connection_line') or not self.connection_line:
             return
 
+        # 初始化grid_status
+        self.grid_status = [[0]*20 for _ in range(15)]
+
         # 获取模块A和B的位置信息
         rect_a = self.rectangles[0]
         rect_b = self.rectangles[1]
@@ -468,27 +471,51 @@ class FloorPlanTool(QMainWindow):
         x2, y2 = rect_b.get_xy()
         w2, h2 = rect_b.get_width(), rect_b.get_height()
 
-        # 寻找模块A边界上状态不为2的格子作为起点
-        start_points = []
-        for i in range(int(y1), int(y1 + h1) + 1):
-            for j in range(int(x1), int(x1 + w1) + 1):
-                if (i == int(y1) or i == int(y1 + h1) or 
-                    j == int(x1) or j == int(x1 + w1)):
-                    if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                        start_points.append((i, j))
-        
-        # 寻找模块B边界上状态不为2的格子作为终点
-        end_points = []
-        for i in range(int(y2), int(y2 + h2) + 1):
-            for j in range(int(x2), int(x2 + w2) + 1):
-                if (i == int(y2) or i == int(y2 + h2) or 
-                    j == int(x2) or j == int(x2 + w2)):
-                    if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                        end_points.append((i, j))
+        # 寻找模块边界上状态不为2的格子作为起点和终点
+        def find_boundary_points(rect_x, rect_y, rect_w, rect_h):
+            points = []
+            # 上边界
+            for j in range(int(rect_x), int(rect_x + rect_w) + 1):
+                i = int(rect_y + rect_h)
+                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                    points.append((i, j))
+            # 下边界
+            for j in range(int(rect_x), int(rect_x + rect_w) + 1):
+                i = int(rect_y)
+                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                    points.append((i, j))
+            # 左边界
+            for i in range(int(rect_y), int(rect_y + rect_h) + 1):
+                j = int(rect_x)
+                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                    points.append((i, j))
+            # 右边界
+            for i in range(int(rect_y), int(rect_y + rect_h) + 1):
+                j = int(rect_x + rect_w)
+                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                    points.append((i, j))
+            return points
 
-        # 如果没有找到合适的点，使用默认位置
-        start_row, start_col = start_points[0] if start_points else (int(y1 + h1), int(x1 + w1/2))
-        end_row, end_col = end_points[0] if end_points else (int(y2), int(x2 + w2/2))
+        # 获取模块A和B的边界点
+        start_points = find_boundary_points(x1, y1, w1, h1)
+        end_points = find_boundary_points(x2, y2, w2, h2)
+
+        # 如果没有找到合适的点，则不进行走线
+        if not start_points or not end_points:
+            print("警告：找不到有效的起点或终点")
+            return
+            
+        # 选择距离最近的点对作为起点和终点
+        start_row, start_col = start_points[0]
+        end_row, end_col = end_points[0]
+        min_dist = float('inf')
+        for s in start_points:
+            for e in end_points:
+                dist = abs(s[0]-e[0]) + abs(s[1]-e[1])
+                if dist < min_dist:
+                    min_dist = dist
+                    start_row, start_col = s
+                    end_row, end_col = e
 
         # 移除旧路径和旧格子
         if hasattr(self, 'path_patches'):
@@ -533,6 +560,10 @@ class FloorPlanTool(QMainWindow):
                         else:  # 部分覆盖
                             self.grid_status[i][j] = 1
 
+        # 打印起点和终点信息
+        print(f"起点坐标: ({start_row}, {start_col}), 状态: {self.grid_status[start_row][start_col]}")
+        print(f"终点坐标: ({end_row}, {end_col}), 状态: {self.grid_status[end_row][end_col]}")
+
         # 优化后的BFS寻路算法
         from collections import deque
         rows, cols = 15, 20
@@ -557,6 +588,21 @@ class FloorPlanTool(QMainWindow):
                         found = True
                         break
                     queue.append((nr, nc))
+
+        # 打印寻路结果
+        if found:
+            path = []
+            r, c = end_row, end_col
+            while (r, c) != (start_row, start_col):
+                path.append((r, c))
+                r, c = parent[r][c]
+            path.append((start_row, start_col))
+            print(f"寻路成功! 路径点: {path}")
+        else:
+            print("寻路失败! 可能原因:")
+            print(f"- 起点状态: {self.grid_status[start_row][start_col]}")
+            print(f"- 终点状态: {self.grid_status[end_row][end_col]}")
+            print("- 检查路径是否被完全阻挡(grid_status=2)")
 
         # 绘制路径和格子
         self.path_patches = []
