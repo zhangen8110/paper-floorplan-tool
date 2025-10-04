@@ -492,6 +492,9 @@ class FloorPlanTool(QMainWindow):
                 x1, y1 = j, i
                 x2, y2 = j+1, i+1
                 
+                # 检查是否是top边界格子
+                is_top_boundary = (x1 == 0 or x2 == 20 or y1 == 0 or y2 == 15)
+                
                 # 检查格子与所有矩形的重叠情况
                 for rect in self.rectangles:
                     rx, ry = rect.get_xy()
@@ -508,7 +511,7 @@ class FloorPlanTool(QMainWindow):
                         overlap_area = (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
                         grid_area = 1  # 格子大小1x1
                         
-                        if overlap_area >= grid_area * 0.95:  # 完全覆盖
+                        if overlap_area >= grid_area * 0.95 or is_top_boundary:  # 完全覆盖或边界格子
                             self.grid_status[i][j] = 2
                             break
                         else:  # 部分覆盖
