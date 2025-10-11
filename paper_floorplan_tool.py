@@ -1,3 +1,4 @@
+
 import sys
 import pandas as pd
 import numpy as np
@@ -98,8 +99,8 @@ class FloorPlanTool(QMainWindow):
         areas = [10, 15, 20, 18]  # 添加模块D，面积18
         self.names = ['A', 'B', 'C', 'D']
 
-        # 创建A-B连线
-        self.connection_line = None
+        # 初始化连线字典 { (from_idx, to_idx): line_object }
+        self.connection_lines = {}
 
         # 创建主矩形
         main_rect = plt.Rectangle((0.2, 0.2), 15, 10,
@@ -122,17 +123,9 @@ class FloorPlanTool(QMainWindow):
             self.rectangles.append(rect)
             self.labels.append(label)
 
-        # 创建A-B连线
-        x1, y1 = self.rectangles[0].get_xy()
-        w1, h1 = self.rectangles[0].get_width(), self.rectangles[0].get_height()
-        x2, y2 = self.rectangles[1].get_xy()
-        w2, h2 = self.rectangles[1].get_width(), self.rectangles[1].get_height()
-        
-        self.connection_line, = self.ax.plot(
-            [x1 + w1/2, x2 + w2/2],
-            [y1 + h1/2, y2 + h2/2],
-            color='gray', linewidth=1, alpha=0.7
-        )
+        # 创建初始连线 (A-B和C-D)
+        self.create_connection(0, 1)  # A-B
+        self.create_connection(2, 3)  # C-D
 
         # 设置交互事件
         self.selected_rect = None
@@ -383,17 +376,19 @@ class FloorPlanTool(QMainWindow):
         label.set_position((rect.get_x() + rect.get_width() / 2,
                           rect.get_y() + rect.get_height() / 2))
         
-        # 更新A-B连线
-        if hasattr(self, 'connection_line') and self.connection_line:
-            x1, y1 = self.rectangles[0].get_xy()
-            w1, h1 = self.rectangles[0].get_width(), self.rectangles[0].get_height()
-            x2, y2 = self.rectangles[1].get_xy()
-            w2, h2 = self.rectangles[1].get_width(), self.rectangles[1].get_height()
-            
-            self.connection_line.set_data(
-                [x1 + w1/2, x2 + w2/2],
-                [y1 + h1/2, y2 + h2/2]
-            )
+        # 仅在移动或调整大小时更新连线
+        if self.is_dragging or self.adjust_mode:
+            for (from_idx, to_idx), line in self.connection_lines.items():
+                x1, y1 = self.rectangles[from_idx].get_xy()
+                w1, h1 = self.rectangles[from_idx].get_width(), self.rectangles[from_idx].get_height()
+                x2, y2 = self.rectangles[to_idx].get_xy()
+                w2, h2 = self.rectangles[to_idx].get_width(), self.rectangles[to_idx].get_height()
+                
+                line.set_data(
+                    [x1 + w1/2, x2 + w2/2],
+                    [y1 + h1/2, y2 + h2/2]
+                )
+                print(f"已更新{self.names[from_idx]}-{self.names[to_idx]}连线")
         
         self.canvas.draw()
 
@@ -456,208 +451,92 @@ class FloorPlanTool(QMainWindow):
         self.canvas.draw()
 
     def route_connection(self):
-        """优化后的自动布线功能"""
-        if not hasattr(self, 'connection_line') or not self.connection_line:
+        """自动布线功能，支持A-B和C-D连线"""
+        if not hasattr(self, 'connection_lines') or not self.connection_lines:
+            print("没有需要走线的连接")
             return
 
         # 初始化grid_status
         self.grid_status = [[0]*20 for _ in range(15)]
+        
+        # 预计算格子状态
+        self.calculate_grid_status()
 
-        # 获取模块A和B的位置信息
-        rect_a = self.rectangles[0]
-        rect_b = self.rectangles[1]
-        x1, y1 = rect_a.get_xy()
-        w1, h1 = rect_a.get_width(), rect_a.get_height()
-        x2, y2 = rect_b.get_xy()
-        w2, h2 = rect_b.get_width(), rect_b.get_height()
+        # 移除所有连线
+        for (from_idx, to_idx), line in self.connection_lines.items():
+            line.remove()
+            print(f"已移除{self.names[from_idx]}-{self.names[to_idx]}连线")
+        self.connection_lines.clear()
 
-        # 寻找模块边界上状态不为2的格子作为起点和终点
-        def find_boundary_points(rect_x, rect_y, rect_w, rect_h):
-            points = []
-            # 上边界
-            for j in range(int(rect_x), int(rect_x + rect_w) + 1):
-                i = int(rect_y + rect_h)
-                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                    points.append((i, j))
-            # 下边界
-            for j in range(int(rect_x), int(rect_x + rect_w) + 1):
-                i = int(rect_y)
-                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                    points.append((i, j))
-            # 左边界
-            for i in range(int(rect_y), int(rect_y + rect_h) + 1):
-                j = int(rect_x)
-                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                    points.append((i, j))
-            # 右边界
-            for i in range(int(rect_y), int(rect_y + rect_h) + 1):
-                j = int(rect_x + rect_w)
-                if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
-                    points.append((i, j))
-            return points
-
-        # 获取模块A和B的边界点
-        start_points = find_boundary_points(x1, y1, w1, h1)
-        end_points = find_boundary_points(x2, y2, w2, h2)
-
-        # 如果没有找到合适的点，则不进行走线
-        if not start_points or not end_points:
-            print("警告：找不到有效的起点或终点")
-            return
-            
-        # 选择距离最近的点对作为起点和终点
-        start_row, start_col = start_points[0]
-        end_row, end_col = end_points[0]
-        min_dist = float('inf')
-        for s in start_points:
-            for e in end_points:
-                dist = abs(s[0]-e[0]) + abs(s[1]-e[1])
-                if dist < min_dist:
-                    min_dist = dist
-                    start_row, start_col = s
-                    end_row, end_col = e
-
-        # 移除旧路径和旧格子
+        # 为每组连接计算路径
+        colors = ['red', 'blue']  # 不同颜色区分不同路径
+        
+        # 初始化路径和格子绘制
         if hasattr(self, 'path_patches'):
             for patch in self.path_patches:
                 patch.remove()
-        if hasattr(self, 'grid_lines'):
-            for line in self.grid_lines:
-                line.remove()
-        if hasattr(self, 'grid_texts'):
-            for text in self.grid_texts:
-                text.remove()
-
-        # 预计算格子状态 (不实际绘制)
-        self.grid_status = [[0]*20 for _ in range(15)]
-        for i in range(15):  # 行
-            for j in range(20):  # 列
-                x1, y1 = j, i
-                x2, y2 = j+1, i+1
-                
-                # 检查是否是top边界格子
-                is_top_boundary = (x1 == 0 or x2 == 20 or y1 == 0 or y2 == 15)
-                
-                # 检查格子与所有矩形的重叠情况
-                total_overlap_area = 0
-                grid_area = 1  # 格子大小1x1
-                
-                for rect in self.rectangles:
-                    rx, ry = rect.get_xy()
-                    rw, rh = rect.get_width(), rect.get_height()
-                    
-                    # 计算重叠区域
-                    overlap_x1 = max(x1, rx)
-                    overlap_x2 = min(x2, rx + rw)
-                    overlap_y1 = max(y1, ry)
-                    overlap_y2 = min(y2, ry + rh)
-                    
-                    if overlap_x1 < overlap_x2 and overlap_y1 < overlap_y2:
-                        # 累加所有模块的重叠面积
-                        total_overlap_area += (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
-                
-                # 判断格子状态
-                if is_top_boundary:  # 边界格子总是状态2
-                    self.grid_status[i][j] = 2
-                elif total_overlap_area >= grid_area * 0.95:  # 多个模块完全覆盖
-                    self.grid_status[i][j] = 2
-                elif total_overlap_area > 0:  # 多个模块部分覆盖
-                    self.grid_status[i][j] = 1
-                else:  # 无覆盖
-                    self.grid_status[i][j] = 0
-
-        # 打印起点和终点信息
-        print(f"起点坐标: ({start_row}, {start_col}), 状态: {self.grid_status[start_row][start_col]}")
-        print(f"终点坐标: ({end_row}, {end_col}), 状态: {self.grid_status[end_row][end_col]}")
-
-        # 优化后的BFS寻路算法
-        from collections import deque
-        rows, cols = 15, 20
-        visited = [[False]*cols for _ in range(rows)]
-        parent = [[None]*cols for _ in range(rows)]
-        directions = [(0,1),(1,0),(0,-1),(-1,0)]  # 上下左右
-        
-        queue = deque([(start_row, start_col)])
-        visited[start_row][start_col] = True
-        found = False
-
-        while queue and not found:
-            r, c = queue.popleft()
-            
-            for dr, dc in directions:
-                nr, nc = r + dr, c + dc
-                if (0 <= nr < rows and 0 <= nc < cols and 
-                    not visited[nr][nc] and self.grid_status[nr][nc] != 2):
-                    visited[nr][nc] = True
-                    parent[nr][nc] = (r, c)
-                    if nr == end_row and nc == end_col:
-                        found = True
-                        break
-                    queue.append((nr, nc))
-
-        # 打印寻路结果
-        if found:
-            path = []
-            r, c = end_row, end_col
-            while (r, c) != (start_row, start_col):
-                path.append((r, c))
-                r, c = parent[r][c]
-            path.append((start_row, start_col))
-            print(f"寻路成功! 路径点: {path}")
-        else:
-            print("寻路失败! 可能原因:")
-            print(f"- 起点状态: {self.grid_status[start_row][start_col]}")
-            print(f"- 终点状态: {self.grid_status[end_row][end_col]}")
-            print("- 检查路径是否被完全阻挡(grid_status=2)")
-
-        # 绘制路径和格子
         self.path_patches = []
-        if found:
-            # 回溯路径
-            path = []
-            r, c = end_row, end_col
-            while (r, c) != (start_row, start_col):
-                path.append((r, c))
-                r, c = parent[r][c]
-            path.append((start_row, start_col))
-            
-            # 绘制红色路径
-            for r, c in reversed(path):
-                rect = plt.Rectangle((c, r), 1, 1, facecolor='red', alpha=0.5)
-                self.ax.add_patch(rect)
-                self.path_patches.append(rect)
+        
+        # 绘制格子线
+        self.draw_grid_lines()
 
-        # 绘制格子线 (仅top区域)
-        self.grid_lines = []
-        for y in range(16):  # 水平线
-            line = self.ax.axhline(y=y, xmin=0, xmax=20, color='gray', linestyle='--', alpha=0.5)
-            self.grid_lines.append(line)
-        for x in range(21):  # 垂直线
-            line = self.ax.axvline(x=x, ymin=0, ymax=15, color='gray', linestyle='--', alpha=0.5)
-            self.grid_lines.append(line)
-
-        # 绘制状态数字 (所有格子)
-        self.grid_texts = []
-        for i in range(15):
-            for j in range(20):
-                # 检查是否是模块边界格子
-                is_module_boundary = False
-                for rect in self.rectangles:
-                    rx, ry = rect.get_xy()
-                    rw, rh = rect.get_width(), rect.get_height()
-                    if ((abs(j - rx) < 0.6 or abs(j+1 - (rx+rw)) < 0.6) and ry <= i+0.5 <= ry+rh) or \
-                       ((abs(i - ry) < 0.6 or abs(i+1 - (ry+rh)) < 0.6) and rx <= j+0.5 <= rx+rw):
-                        is_module_boundary = True
-                        break
+        # 处理A-B和C-D连线
+        connections = [(0, 1), (2, 3)]  # A-B和C-D连线
+        for idx, (from_idx, to_idx) in enumerate(connections):
+            if from_idx >= len(self.rectangles) or to_idx >= len(self.rectangles):
+                print(f"跳过无效连接: {self.names[from_idx]}-{self.names[to_idx]}")
+                continue
                 
-                color = '#1E90FF' if is_module_boundary else 'gray'
-                text = self.ax.text(j+0.5, i+0.5, str(self.grid_status[i][j]),
-                                  ha='center', va='center', fontsize=8, color=color, weight='bold')
-                self.grid_texts.append(text)
+            print(f"处理 {self.names[from_idx]}-{self.names[to_idx]} 连线:")
+            
+            # 获取模块位置信息
+            rect_from = self.rectangles[from_idx]
+            rect_to = self.rectangles[to_idx]
+            x1, y1 = rect_from.get_xy()
+            w1, h1 = rect_from.get_width(), rect_from.get_height()
+            x2, y2 = rect_to.get_xy()
+            w2, h2 = rect_to.get_width(), rect_to.get_height()
 
-        # 移除原灰色线
-        self.connection_line.remove()
-        self.connection_line = None
+            # 寻找边界点
+            start_points = self.find_boundary_points(x1, y1, w1, h1)
+            end_points = self.find_boundary_points(x2, y2, w2, h2)
+
+            if not start_points or not end_points:
+                print(f"警告：找不到{self.names[from_idx]}-{self.names[to_idx]}的有效边界点")
+                continue
+
+            # 选择最近的起点和终点
+            start_row, start_col = start_points[0]
+            end_row, end_col = end_points[0]
+            min_dist = float('inf')
+            for s in start_points:
+                for e in end_points:
+                    dist = abs(s[0]-e[0]) + abs(s[1]-e[1])
+                    if dist < min_dist:
+                        min_dist = dist
+                        start_row, start_col = s
+                        end_row, end_col = e
+
+            print(f"起点坐标: ({start_row}, {start_col}), 状态: {self.grid_status[start_row][start_col]}")
+            print(f"终点坐标: ({end_row}, {end_col}), 状态: {self.grid_status[end_row][end_col]}")
+
+            # BFS寻路
+            path = self.find_path(start_row, start_col, end_row, end_col)
+            
+            if path:
+                # 绘制路径
+                for r, c in reversed(path):
+                    rect = plt.Rectangle((c, r), 1, 1, 
+                                       facecolor=colors[idx % len(colors)], 
+                                       alpha=0.5)
+                    self.ax.add_patch(rect)
+                    self.path_patches.append(rect)
+            else:
+                print(f"{self.names[from_idx]}-{self.names[to_idx]}连线寻路失败")
+
+        # 重新创建连线
+        self.create_connection(0, 1)  # A-B
+        self.create_connection(2, 3)  # C-D
 
         self.canvas.draw()
 
@@ -751,6 +630,138 @@ class FloorPlanTool(QMainWindow):
                                   ha='center', va='center',
                                   fontsize=8, color=color, weight='bold')
                 self.grid_texts.append(text)
+
+    def create_connection(self, from_idx, to_idx):
+        """创建模块间的连线"""
+        x1, y1 = self.rectangles[from_idx].get_xy()
+        w1, h1 = self.rectangles[from_idx].get_width(), self.rectangles[from_idx].get_height()
+        x2, y2 = self.rectangles[to_idx].get_xy()
+        w2, h2 = self.rectangles[to_idx].get_width(), self.rectangles[to_idx].get_height()
+        
+        line, = self.ax.plot(
+            [x1 + w1/2, x2 + w2/2],
+            [y1 + h1/2, y2 + h2/2],
+            color='gray', linewidth=1, alpha=0.7
+        )
+        self.connection_lines[(from_idx, to_idx)] = line
+        print(f"已创建{self.names[from_idx]}-{self.names[to_idx]}连线")
+        return line
+
+    def calculate_grid_status(self):
+        """计算格子状态"""
+        for i in range(15):  # 行
+            for j in range(20):  # 列
+                x1, y1 = j, i
+                x2, y2 = j+1, i+1
+                
+                # 检查格子与所有矩形的重叠情况
+                total_overlap_area = 0
+                grid_area = 1  # 格子大小1x1
+                
+                for rect in self.rectangles:
+                    rx, ry = rect.get_xy()
+                    rw, rh = rect.get_width(), rect.get_height()
+                    
+                    # 计算重叠区域
+                    overlap_x1 = max(x1, rx)
+                    overlap_x2 = min(x2, rx + rw)
+                    overlap_y1 = max(y1, ry)
+                    overlap_y2 = min(y2, ry + rh)
+                    
+                    if overlap_x1 < overlap_x2 and overlap_y1 < overlap_y2:
+                        total_overlap_area += (overlap_x2 - overlap_x1) * (overlap_y2 - overlap_y1)
+                
+                # 判断格子状态
+                if total_overlap_area >= grid_area * 0.95:  # 完全覆盖
+                    self.grid_status[i][j] = 2
+                elif total_overlap_area > 0:  # 部分覆盖
+                    self.grid_status[i][j] = 1
+                else:  # 无覆盖
+                    self.grid_status[i][j] = 0
+
+    def find_boundary_points(self, x, y, w, h):
+        """寻找模块边界上可用的点"""
+        points = []
+        # 上边界
+        for j in range(int(x), int(x + w) + 1):
+            i = int(y + h)
+            if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                points.append((i, j))
+        # 下边界
+        for j in range(int(x), int(x + w) + 1):
+            i = int(y)
+            if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                points.append((i, j))
+        # 左边界
+        for i in range(int(y), int(y + h) + 1):
+            j = int(x)
+            if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                points.append((i, j))
+        # 右边界
+        for i in range(int(y), int(y + h) + 1):
+            j = int(x + w)
+            if 0 <= i < 15 and 0 <= j < 20 and self.grid_status[i][j] != 2:
+                points.append((i, j))
+        return points
+
+    def find_path(self, start_row, start_col, end_row, end_col):
+        """BFS寻路算法"""
+        from collections import deque
+        rows, cols = 15, 20
+        visited = [[False]*cols for _ in range(rows)]
+        parent = [[None]*cols for _ in range(rows)]
+        directions = [(0,1),(1,0),(0,-1),(-1,0)]  # 上下左右
+        
+        queue = deque([(start_row, start_col)])
+        visited[start_row][start_col] = True
+        found = False
+
+        while queue and not found:
+            r, c = queue.popleft()
+            
+            for dr, dc in directions:
+                nr, nc = r + dr, c + dc
+                if (0 <= nr < rows and 0 <= nc < cols and 
+                    not visited[nr][nc] and self.grid_status[nr][nc] != 2):
+                    visited[nr][nc] = True
+                    parent[nr][nc] = (r, c)
+                    if nr == end_row and nc == end_col:
+                        found = True
+                        break
+                    queue.append((nr, nc))
+
+        if found:
+            path = []
+            r, c = end_row, end_col
+            while (r, c) != (start_row, start_col):
+                path.append((r, c))
+                r, c = parent[r][c]
+            path.append((start_row, start_col))
+            print(f"寻路成功! 路径点: {path}")
+            return path
+        else:
+            print("寻路失败! 可能原因:")
+            print(f"- 起点状态: {self.grid_status[start_row][start_col]}")
+            print(f"- 终点状态: {self.grid_status[end_row][end_col]}")
+            return None
+
+    def draw_grid_lines(self):
+        """绘制格子线"""
+        if hasattr(self, 'grid_lines'):
+            for line in self.grid_lines:
+                line.remove()
+        self.grid_lines = []
+        
+        # 水平线
+        for y in range(16):
+            line = self.ax.axhline(y=y, xmin=0, xmax=20, 
+                                 color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
+        # 垂直线
+        for x in range(21):
+            line = self.ax.axvline(x=x, ymin=0, ymax=15, 
+                                 color='gray', linestyle='--', alpha=0.5)
+            self.grid_lines.append(line)
 
     def export_plot(self):
         """导出图表"""
